@@ -19,6 +19,7 @@ import subprocess
 from Tool.tool import getAst,getFileName,getParameter,getLastAPIParameter,resolvePythonExecutable
 from API.LibApi import Parameter
 from Change.changeAnalyze import para2Obj
+from Change.vppAnalyze import assessVariadicArguments
 
 
 
@@ -139,9 +140,11 @@ def mirrorAPI(fixedAPI,dic):
 #  @param node The AST node of the API call 
 #  @param starFlag Flag of * 
 #  @param twoStarFlag Flag of **
-def fix(callAPI,repairDict,node,starFlag,twoStarFlag):
+#  @param rejectedKeywords Changed keywords whose variadic preservation is overridden
+#  @param rejectedPositions Deleted old positions whose variadic preservation is overridden
+def fix(callAPI,repairDict,node,starFlag,twoStarFlag,*,rejectedKeywords=(),rejectedPositions=()):
     for n in ast.iter_child_nodes(node):
-        fix(callAPI,repairDict,n,starFlag,twoStarFlag)
+        fix(callAPI,repairDict,n,starFlag,twoStarFlag,rejectedKeywords=rejectedKeywords,rejectedPositions=rejectedPositions)
 
     if isinstance(node,ast.Call):
         #因为ast在对代码还原时会自动把原本的双引号解析为单引号，所以这里修正一下
@@ -159,7 +162,8 @@ def fix(callAPI,repairDict,node,starFlag,twoStarFlag):
                 for op,v in opDict.items():
                     s=ast.unparse(para)
                     if op=='delete':
-                        if starFlag:
+                        # 仅VPP明确拒绝的旧位置绕过*args保留规则
+                        if starFlag and index not in rejectedPositions:
                             if len(opDict)==1:
                                 insertParas.append((index,-1,para))
                                 break
@@ -193,6 +197,10 @@ def fix(callAPI,repairDict,node,starFlag,twoStarFlag):
             #         insertParas.append((key[1],ast.Name(id=value['addPos'].split('=')[-1])))
             insertParas.sort(key=lambda it:it[0]) #按照插入的位置进行从小到大排序
             for pos,moveFlag,para in insertParas:
+                if moveFlag==-1 and rejectedPositions:
+
+                    # 删除旧位置后压缩剩余位置，不把后续可变实参意外转换成关键字
+                    pos-=sum(oldPos<pos for oldPos in rejectedPositions)
                 if pos<=len(newPosLst):
                     newPosLst.insert(pos,para)
                 else:
@@ -214,13 +222,15 @@ def fix(callAPI,repairDict,node,starFlag,twoStarFlag):
             node.args=newPosLst
              
             #再对带参数名使用的参数进行处理(位置参数或关键字参数)
+
+            # **kwargs下仅对VPP明确拒绝的关键字执行原删除或改名操作
             for para in keyLst:
                 k=para.arg
                 opDict=mapName(k,repairDict)
                 for op,v in opDict.items():
 
                     if op=='delete':
-                        if twoStarFlag:
+                        if twoStarFlag and k not in rejectedKeywords:
                             if len(opDict)==1:
                                 newKeyLst.append(para)
                                 break
@@ -243,7 +253,7 @@ def fix(callAPI,repairDict,node,starFlag,twoStarFlag):
                     #     newKeyLst.append(paraNode)
                     
                     if op=='rename':
-                        if not twoStarFlag:
+                        if not twoStarFlag or k in rejectedKeywords:
                             para.arg=v #para.arg存放的就是参数名
                         newKeyLst.append(para)
                     
@@ -376,8 +386,21 @@ def validateByStr(fixedAPI,repairDict,targetAPIDefinition,starFlag,twoStarFlag):
 #  @param errLst List of error messages
 #  @param callKey Unique callsite artifact id
 #  @param runtimePaths Runtime artifact paths for the current PCART workspace
-#  @return repairResults 
-def repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,virtualEnv,errLst,callKey,*,runtimePaths):
+#  @param targetMatch Optional target-version mapping for variadic argument analysis
+#  @param libName Library name for locating the mapped target's source
+#  @param contextCache Optional source-context cache within this unchanged run
+#  @param sourceCallsite Callsite record with absolute path and source coordinates
+#  @return repairResults
+def repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,virtualEnv,errLst,callKey,*,runtimePaths,targetMatch=None,libName=None,contextCache=None,sourceCallsite=None):
+    originalRoot=None
+    if repairLst:
+        originalRoot=getAst(callAPI,1)
+
+    # 使用原调用分析一次；适配层筛选触发条件，只返回可解除保留规则的参数
+    options={'contextCache':contextCache}
+    if sourceCallsite is not None:
+        options['sourceCallsite']=sourceCallsite
+    rejectedKeywords,rejectedPositions=assessVariadicArguments(targetMatch,repairLst,originalRoot,virtualEnv,libName,**options)
     #静态修复,pkl加载失败，只能进入静态修复
     repairCandidates=[]
     if apiWithValue=='':
@@ -388,8 +411,9 @@ def repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,v
                 starFlag=1
             if '**' in targetPara:
                 twoStarFlag=1
+
             apiRoot=getAst(callAPI,1)
-            fix(callAPI,repairDict,apiRoot,starFlag,twoStarFlag)
+            fix(callAPI,repairDict,apiRoot,starFlag,twoStarFlag,rejectedKeywords=rejectedKeywords,rejectedPositions=rejectedPositions)
             fixedAPI=ast.unparse(apiRoot)
             if validateByStr(fixedAPI,repairDict,targetPara,starFlag,twoStarFlag):
                 if fixedAPI not in repairCandidates:
@@ -418,7 +442,7 @@ def repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,v
         if '**' in targetPara:
             twoStarFlag=1
         apiRoot=getAst(callAPI,1)
-        fix(callAPI,repairDict,apiRoot,starFlag,twoStarFlag)
+        fix(callAPI,repairDict,apiRoot,starFlag,twoStarFlag,rejectedKeywords=rejectedKeywords,rejectedPositions=rejectedPositions)
         fixedAPI=ast.unparse(apiRoot)
         if not validateByStr(fixedAPI,repairDict,targetPara,starFlag,twoStarFlag):
             continue
@@ -428,7 +452,9 @@ def repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,v
         #2. 动态验证
         fixFlag='Failed'
         apiRoot=getAst(apiWithValue,1)
-        fix(apiWithValue,repairDict,apiRoot,starFlag,twoStarFlag)
+
+        # 补值调用沿用同一参数判断，保证验证与源码修复执行相同操作
+        fix(apiWithValue,repairDict,apiRoot,starFlag,twoStarFlag,rejectedKeywords=rejectedKeywords,rejectedPositions=rejectedPositions)
         apiWithValueFixed=ast.unparse(apiRoot)
         #1先通过动态运行,判断其是否修复成功
         result=validateByRun(callAPI,apiWithValueFixed,projName,virtualEnv,runPath,runCommand,callKey,runtimePaths=runtimePaths)

@@ -23,10 +23,14 @@ from Extract.getCall import getCallFunction
 from Extract.pcresolveBridge import buildCallsiteLookup
 from Preprocess.preprocess import codeProcess,restoreProjectCopy
 from Repair.repair import repairTask,validateByRun
+from Change.vppAnalyze import assessmentTargetMatch
 from Repair.patch import makePatchEdit,writeRepairArtifacts
 from Tool.tool import getAst,save2txt,loadConfig,removeParameter,buildRunCommand,resolveConfigFilePath,resolveConfigValuePath
 from Tool.workspace import cleanupRunWorkspace,createRunWorkspace,exportRunReport,getRepoRoot,getRuntimePaths,workspaceCwd
 from Change.changeAnalyze import analyzeMatchCompatibility,addValueForAPI,updateSharedDict,querySharedDict,updateErrorLst
+
+
+_vppContextCache={}
 
 
 ## One process handles one file
@@ -39,6 +43,9 @@ from Change.changeAnalyze import analyzeMatchCompatibility,addValueForAPI,update
 def backwardTask(args):
     ansDict={} #保存每个文件处理的情况
     patchEdits=[]
+
+    # 同一进程中的文件任务复用VPP源码上下文，不缓存调用判断结果
+    repairContextCache=_vppContextCache
     if len(args)==13:
         projName,libName,file,currentVersion,currentEnv,targetVersion,targetEnv,runCommand,runPath,lock,sharedDict,coverSet,runtimePaths=args
         pcresolveLookup=None
@@ -47,6 +54,9 @@ def backwardTask(args):
     copyRoot=runtimePaths['copy_root']
     dataDir=runtimePaths['data_dir']
     reportDir=runtimePaths['report_dir']
+    # VPP按PCART真实运行目录解析调用方中的相对文件路径
+    runCwd=os.path.abspath(os.path.join(copyRoot,projName,runPath)
+        if runPath and runPath not in runCommand else os.path.join(copyRoot,projName))
     # fileName=file.split('/')[-1][0:-3]
     fileName = os.path.basename(file)[:-3]
     
@@ -123,7 +133,9 @@ def backwardTask(args):
                 errLst.append(f"{callAPI}, AST parse failed in {fileRelativePath}: {astError}\n")
             else:
                 apiWithValue=addValueForAPI(callAPI,projName,runPath,runCommand,currentEnv,targetEnv,errLst,callKey=callKey,runtimePaths=runtimePaths) #apiWithValue为空表示添加参数失败
-                fixedAPI,compatibilityLabel,repairStatus=repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,targetEnv,errLst,callKey=callKey,runtimePaths=runtimePaths)
+                vppTargetMatch=assessmentTargetMatch(currentMatch,targetMatch)
+                vppCallsite=dict(record,execution_directory=runCwd)
+                fixedAPI,compatibilityLabel,repairStatus=repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,targetEnv,errLst,callKey=callKey,runtimePaths=runtimePaths,targetMatch=vppTargetMatch,libName=libName,contextCache=repairContextCache,sourceCallsite=vppCallsite)
                 if compatibilityLabel=='Compatible':
                     ansDict[key]['Compatible']='Yes'
                 else:
@@ -170,6 +182,10 @@ def backwardTask(args):
 #  @param pcresolveLookup Optional pre-built PCResolve lookup table shared with preprocessing
 #  @param writePatch Whether to generate patches and a repaired project copy
 def backward(projPath,libName,currentVersion,currentEnv,targetVersion,targetEnv,runCommand,runPath,workspace,pcresolveLookup=None,writePatch=False):
+    global _vppContextCache
+
+    # 每轮PCART运行重置缓存，进程池工作进程各自持有进程内副本
+    _vppContextCache={}
     runtimePaths=getRuntimePaths(workspace)
     copyRoot=runtimePaths['copy_root']
     dataDir=runtimePaths['data_dir']

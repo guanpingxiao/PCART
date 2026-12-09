@@ -2,8 +2,8 @@
 #  Provide structured callsite identity helpers
 #
 #
-#  Defines CallsiteIdentity (structured source-location metadata) and
-#  CallsiteRecord (artifact_id + format_api + parameters). The artifactId()
+#  Defines CallsiteIdentity (stable source-location metadata) and
+#  CallsiteRecord (source paths, artifact_id, format_api and parameters). The artifactId()
 #  method produces a stable, readable SHA256-based key used for pkl naming,
 #  manifest tracking, and shared dictionary lookups throughout the pipeline.
 #  定义CallsiteIdentity（结构化源码位置元数据）和CallsiteRecord
@@ -22,11 +22,15 @@ from typing import Optional
 ## Callsite identity class
 ## 调用点身份类
 #
-#  A CallsiteIdentity describes one AST Call node with project-relative path,
-#  source span and normalized call text.
-#  CallsiteIdentity使用项目相对路径、源码位置和归一化调用文本描述一个AST调用节点。
+#  A CallsiteIdentity stores absolute and project-relative paths, source span
+#  and normalized call text. Artifact ids use the relative path.
+#  CallsiteIdentity保存绝对路径、项目相对路径、源码位置和归一化调用文本；运行产物id使用相对路径
 @dataclass(frozen=True)
 class CallsiteIdentity:
+    ## The absolute source file path
+    ## 源码文件的绝对路径
+    file_path: str
+
     ## The relative path from project root
     ## 相对于项目根目录的文件路径
     rel_path: str
@@ -92,9 +96,9 @@ class CallsiteIdentity:
 ## Callsite record class
 ## 调用点记录类
 #
-#  A CallsiteRecord separates runtime artifact id, report display text and
-#  static matching API.
-#  CallsiteRecord用于分离运行产物id、报告展示文本和静态匹配API。
+#  A CallsiteRecord combines absolute and relative source paths with runtime
+#  artifact id, report display text and static matching API.
+#  CallsiteRecord保存绝对及相对源码路径、运行产物id、报告展示文本和静态匹配API
 @dataclass(frozen=True)
 class CallsiteRecord:
     ## The structured callsite identity
@@ -120,6 +124,7 @@ class CallsiteRecord:
         return {
             'id': self.artifact_id,
             'artifact_hash': self.identity.artifactHash(),
+            'file_path': self.identity.file_path,
             'rel_path': self.identity.rel_path,
             'lineno': self.identity.lineno,
             'col_offset': self.identity.col_offset,
@@ -184,6 +189,6 @@ def makeCallsiteRecord(
     end_col_offset=None,
     proj_path=None,
 ):
-    identity = CallsiteIdentity(rel_path=normalizeRelPath(file_path, proj_path),lineno=int(lineno),col_offset=int(col_offset),end_lineno=end_lineno,end_col_offset=end_col_offset,call_text=call_text,normalized_call=normalizeCallText(call_text))
+    identity = CallsiteIdentity(file_path=os.path.abspath(file_path),rel_path=normalizeRelPath(file_path, proj_path),lineno=int(lineno),col_offset=int(col_offset),end_lineno=end_lineno,end_col_offset=end_col_offset,call_text=call_text,normalized_call=normalizeCallText(call_text))
     record = CallsiteRecord(identity=identity,artifact_id=identity.artifactId(),format_api=format_api,parameters=parameters)
     return record.toDict()

@@ -116,11 +116,13 @@ def _resetCache():
 #    expression -> call_text
 #    resolved_func(parameters) -> format_api
 #    lineno/col_offset/end_lineno/end_col_offset -> source location
+#    file_path -> file_path
 #    file_path + projPath -> rel_path
 #  将ApiCall字段映射到CallsiteRecord字段：
 #    expression -> call_text
 #    resolved_func(parameters) -> format_api
 #    lineno/col_offset/end_lineno/end_col_offset -> 源码位置
+#    file_path -> file_path
 #    file_path + projPath -> rel_path
 #
 #  @param callObj pcresolve.ApiCall object
