@@ -156,6 +156,7 @@ def fix(callAPI,repairDict,node,starFlag,twoStarFlag,*,rejectedKeywords=(),rejec
             newKeyLst=[]
             index=0
             insertParas=[] #记录待插入的参数，(insertPos, moveFlag, para)
+            replacementNames={}
             #step1: 先对位置参数进行处理
             for para in posLst:
                 opDict=mapPos(index,repairDict)
@@ -183,7 +184,10 @@ def fix(callAPI,repairDict,node,starFlag,twoStarFlag,*,rejectedKeywords=(),rejec
                         break
                     
                     if op=='replace':
-                        insertParas.append((index,-1,ast.Name(id=v.split('=')[-1])))
+                        valueNode=ast.Name(id=v.split('=')[-1])
+                        insertParas.append((index,-1,valueNode))
+                        # 保存目标参数名，供补位值转成关键字时使用。
+                        replacementNames[valueNode]=v.split('=',1)[0]
 
                     if op=='posChange':
                         insertParas.append((v,index,para))
@@ -205,7 +209,12 @@ def fix(callAPI,repairDict,node,starFlag,twoStarFlag,*,rejectedKeywords=(),rejec
                     newPosLst.insert(pos,para)
                 else:
                     if moveFlag==-1:
-                        paraName=findName(pos,repairDict) #即使一个参数移到了其它位置，也要用它原本位置的名字
+                        if para in replacementNames:
+                            # replace 的补位值转成关键字时，使用目标参数名。
+                            paraName=replacementNames[para]
+                        else:
+                            # 普通旧实参转成关键字时，按旧位置查找原参数名。
+                            paraName=findName(pos,repairDict)
                     else:
                         paraName=findName(moveFlag,repairDict)
                     s=ast.unparse(para)
