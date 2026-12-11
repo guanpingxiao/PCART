@@ -12,8 +12,30 @@
 
 
 import ast
+import inspect
+import json
+import subprocess
 from pathlib import Path
-from Tool.tool import getParameter,resolveLibSourceCodePath
+from Tool.tool import getParameter,resolveLibSourceCodePath,resolvePythonExecutable
+
+
+## Read the target environment interpreter version without importing project code.
+## 读取目标环境解释器版本，不导入项目代码。
+#
+#  @param targetEnv Target environment root.
+#  @return Three-component Python version, or None if unavailable.
+def _targetPythonVersion(targetEnv):
+    try:
+        executable=resolvePythonExecutable(targetEnv)
+        command=[executable,'-c','import json,sys; print(json.dumps(list(sys.version_info[:3])))']
+        result=subprocess.run(command,capture_output=True,text=True,encoding='utf-8',timeout=10,check=True)
+        version=json.loads(result.stdout)
+        if (isinstance(version,list) and len(version)==3
+                and all(type(part) is int and part>=0 for part in version)):
+            return tuple(version)
+    except (OSError,subprocess.SubprocessError,ValueError):
+        pass
+    return None
 
 
 ## Get the signature of one mapped target
@@ -266,11 +288,17 @@ def assessVariadicArguments(targetMatch,repairLst,originalRoot,targetEnv,libName
         else:
             cache=contextCache
         importRoots=(root.parent,root.parent.parent)
+        # Probe each target environment once per shared cache.
+        # 每个共享缓存对同一目标环境只探测一次。
+        versionKey=('target_python_version',str(Path(targetEnv).resolve()))
+        if versionKey not in cache:
+            cache[versionKey]=_targetPythonVersion(targetEnv)
+        targetPythonVersion=cache[versionKey]
 
         # Each API has its own dependency closure, even when APIs share a source file.
         # 上下文按API构建依赖闭包，同文件的不同API不能共用该上下文。
         cacheKey=(str(root),identity.module,identity.qualname,str(identity.file_path),identity.lineno,
-                  tuple(str(path) for path in importRoots))
+                  tuple(str(path) for path in importRoots),targetPythonVersion)
         context=cache.get(cacheKey)
         if context is not None:
             try:
@@ -282,8 +310,12 @@ def assessVariadicArguments(targetMatch,repairLst,originalRoot,targetEnv,libName
                 cache.pop(cacheKey,None)
                 context=None
         if context is None:
-            context=AnalysisContext.for_api(
-                SourceContext(root,importRoots),identity)
+            sourceOptions={}
+            # Older VPPDetector releases do not accept a target Python version.
+            # 旧版VPPDetector不接受目标Python版本参数。
+            if 'target_python_version' in inspect.signature(SourceContext).parameters:
+                sourceOptions['target_python_version']=targetPythonVersion
+            context=AnalysisContext.for_api(SourceContext(root,importRoots,**sourceOptions),identity)
             cache[cacheKey]=context
         call_context=callNode
         if isinstance(sourceCallsite,dict):
