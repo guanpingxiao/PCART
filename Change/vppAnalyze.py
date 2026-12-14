@@ -148,7 +148,7 @@ def assessmentTargetMatch(currentMatch,targetMatch):
 ## Restore the call node's original coordinates before checking caller evidence
 ## 在核对调用者证据前恢复调用节点的原始源码坐标
 #
-#  @param callNode Original call expression parsed by the repair workflow
+#  @param callNode Original call expression before repair
 #  @param sourceCallsite Callsite record with absolute path and source coordinates
 #  @param sourceCache Optional run-local syntax cache; content is reread on lookup
 #  @return Exactly matching source call, or the original expression
@@ -201,13 +201,14 @@ def _sourceCallExpression(callNode,sourceCallsite,*,sourceCache=None):
 #
 #  @param targetMatch Existing target-version API mapping
 #  @param repairLst Existing (change dictionary, target signature) repair candidates
-#  @param originalRoot Original call AST already parsed by the repair workflow
+#  @param originalRoot Original call AST before value population and repair
 #  @param targetEnv Target-version environment root
 #  @param libName Configured library name
 #  @param contextCache Optional source-context cache for this run
 #  @param sourceCallsite Callsite record with absolute path and source coordinates
+#  @param currentMatch Optional current-version mapping for selecting a static target
 #  @return Rejected keyword names and old positional indexes; empty sets when unavailable
-def assessVariadicArguments(targetMatch,repairLst,originalRoot,targetEnv,libName,*,contextCache=None,sourceCallsite=None):
+def assessVariadicArguments(targetMatch,repairLst,originalRoot,targetEnv,libName,*,contextCache=None,sourceCallsite=None,currentMatch=None):
     rejectedKeywords=set()
     rejectedPositions=set()
 
@@ -215,6 +216,7 @@ def assessVariadicArguments(targetMatch,repairLst,originalRoot,targetEnv,libName
     # 要求唯一映射签名和修复候选，避免混用不同目标的判断结果。
     if targetMatch is None or not libName or len(repairLst)!=1:
         return rejectedKeywords,rejectedPositions
+    targetMatch=assessmentTargetMatch(currentMatch,targetMatch)
     repairDict,targetPara=repairLst[0]
     signature=_targetSignature(targetMatch)
     if signature is None or signature!=targetPara:

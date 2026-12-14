@@ -23,11 +23,11 @@ from Extract.getCall import getCallFunction
 from Extract.pcresolveBridge import buildCallsiteLookup
 from Preprocess.preprocess import codeProcess,restoreProjectCopy
 from Repair.repair import repairTask,validateByRun
-from Change.vppAnalyze import assessmentTargetMatch
 from Repair.patch import makePatchEdit,writeRepairArtifacts
 from Tool.tool import getAst,save2txt,loadConfig,removeParameter,buildRunCommand,resolveConfigFilePath,resolveConfigValuePath
 from Tool.workspace import cleanupRunWorkspace,createRunWorkspace,exportRunReport,getRepoRoot,getRuntimePaths,workspaceCwd
 from Change.changeAnalyze import analyzeMatchCompatibility,addValueForAPI,updateSharedDict,querySharedDict,updateErrorLst
+from Change.vppAnalyze import assessVariadicArguments
 
 
 _vppContextCache={}
@@ -68,6 +68,7 @@ def backwardTask(args):
     realProjPath='/'.join(tempLst[0:pos+1])
     fileRelativePath='/'.join(tempLst[pos:])
     copyFile = os.path.join(copyRoot, *fileRelativePath.split('/'))
+
     #step2:先把当前文件中指定的第三方库的API抽取出来
     callAPIDict,_=getCallFunction(file,libName,realProjPath,pcresolveLookup=pcresolveLookup) #key是artifact id，value是结构化调用点记录
     os.makedirs(dataDir, exist_ok=True)
@@ -97,6 +98,7 @@ def backwardTask(args):
         
         ansDict[key]['Coverage']='Yes' 
         formatAPI=removeParameter(formatAPI)
+        
         #step3:将项目中的API与库API进行匹配，获得参数定义
         #首先判断一下这个API是否匹配过，若之前匹配过了，就不用再匹配了
         with lock:
@@ -114,7 +116,7 @@ def backwardTask(args):
         ansDict[key][f"Definition @{currentVersion} <{currentMatch['matchMethod']}>"]=str(currentMatch['match'])
         ansDict[key][f"Definition @{targetVersion} <{targetMatch['matchMethod']}>"]=str(targetMatch['match'])
         
-        #step4:变更分析,若不兼容则返回需要修复的操作
+        #step4.1:分析API签名变化，获取候选修复操作
         repairLst=analyzeMatchCompatibility(currentMatch,targetMatch,formatAPI=formatAPI,libName=libName,currentVersion=currentVersion,targetVersion=targetVersion) #repairLst中每个元素都是tuple
         if repairLst==None:
             ansDict[key]['Compatible']="Unknown"
@@ -132,10 +134,19 @@ def backwardTask(args):
                 ansDict[key]['Repair <Unknown>']='AST parse failed'
                 errLst.append(f"{callAPI}, AST parse failed in {fileRelativePath}: {astError}\n")
             else:
-                apiWithValue=addValueForAPI(callAPI,projName,runPath,runCommand,currentEnv,targetEnv,errLst,callKey=callKey,runtimePaths=runtimePaths) #apiWithValue为空表示添加参数失败
-                vppTargetMatch=assessmentTargetMatch(currentMatch,targetMatch)
+                #step4.2:（可选）使用VPPDetector分析目标版本如何处理原始调用中的可变实参
+                originalRoot=getAst(callAPI,1)
                 vppCallsite=dict(record,execution_directory=runCwd)
-                fixedAPI,compatibilityLabel,repairStatus=repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,targetEnv,errLst,callKey=callKey,runtimePaths=runtimePaths,targetMatch=vppTargetMatch,libName=libName,contextCache=repairContextCache,sourceCallsite=vppCallsite)
+                rejectedKeywords,rejectedPositions=assessVariadicArguments(
+                    targetMatch,repairLst,originalRoot,targetEnv,libName,
+                    currentMatch=currentMatch,contextCache=repairContextCache,sourceCallsite=vppCallsite)
+
+                #step5:补充实参值，执行修复与验证
+                apiWithValue=addValueForAPI(callAPI,projName,runPath,runCommand,currentEnv,targetEnv,errLst,callKey=callKey,runtimePaths=runtimePaths) #apiWithValue为空表示添加参数失败
+                fixedAPI,compatibilityLabel,repairStatus=repairTask(
+                    root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,targetEnv,errLst,
+                    callKey=callKey,runtimePaths=runtimePaths,
+                    rejectedKeywords=rejectedKeywords,rejectedPositions=rejectedPositions)
                 if compatibilityLabel=='Compatible':
                     ansDict[key]['Compatible']='Yes'
                 else:

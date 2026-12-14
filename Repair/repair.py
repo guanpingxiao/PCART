@@ -19,7 +19,6 @@ import subprocess
 from Tool.tool import getAst,getFileName,getParameter,getLastAPIParameter,resolvePythonExecutable
 from API.LibApi import Parameter
 from Change.changeAnalyze import para2Obj
-from Change.vppAnalyze import assessVariadicArguments
 
 
 
@@ -395,21 +394,10 @@ def validateByStr(fixedAPI,repairDict,targetAPIDefinition,starFlag,twoStarFlag):
 #  @param errLst List of error messages
 #  @param callKey Unique callsite artifact id
 #  @param runtimePaths Runtime artifact paths for the current PCART workspace
-#  @param targetMatch Optional target-version mapping for variadic argument analysis
-#  @param libName Library name for locating the mapped target's source
-#  @param contextCache Optional source-context cache within this unchanged run
-#  @param sourceCallsite Callsite record with absolute path and source coordinates
+#  @param rejectedKeywords Changed keywords whose variadic preservation is overridden
+#  @param rejectedPositions Deleted old positions whose variadic preservation is overridden
 #  @return repairResults
-def repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,virtualEnv,errLst,callKey,*,runtimePaths,targetMatch=None,libName=None,contextCache=None,sourceCallsite=None):
-    originalRoot=None
-    if repairLst:
-        originalRoot=getAst(callAPI,1)
-
-    # 使用原调用分析一次；适配层筛选触发条件，只返回可解除保留规则的参数
-    options={'contextCache':contextCache}
-    if sourceCallsite is not None:
-        options['sourceCallsite']=sourceCallsite
-    rejectedKeywords,rejectedPositions=assessVariadicArguments(targetMatch,repairLst,originalRoot,virtualEnv,libName,**options)
+def repairTask(root,callAPI,apiWithValue,projName,runPath,runCommand,repairLst,virtualEnv,errLst,callKey,*,runtimePaths,rejectedKeywords=(),rejectedPositions=()):
     #静态修复,pkl加载失败，只能进入静态修复
     repairCandidates=[]
     if apiWithValue=='':
