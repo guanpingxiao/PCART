@@ -15,6 +15,7 @@ import re
 import copy
 import subprocess
 from API.LibApi import Parameter 
+from Change.vppAnalyze import assessVariadicArguments
 from Map.map import fuzzymatch
 from Tool.tool import getParameter,removeParameter,getFileName,resolvePythonExecutable
 
@@ -678,6 +679,32 @@ def analyzeMatchCompatibility(current,target,*,formatAPI,libName,currentVersion,
         return None
 
     return isCompatible(current,target)
+
+
+
+## Analyze signature changes and variadic handling for the original call
+## 分析签名变更和目标版本对原始调用中可变实参的处理
+#
+#  @param currentMatch Matching result from the current version
+#  @param targetMatch Matching result from the target version
+#  @param sourceCallsite Structured callsite record with original call text and source span
+#  @param libName The configured public library name
+#  @param currentVersion Current library version
+#  @param targetVersion Target library version
+#  @param runtimePaths Runtime artifact paths for the current PCART workspace
+#  @return Unchanged repair candidates and the old positions and keywords to stop preserving
+def analyzeChanges(currentMatch,targetMatch,sourceCallsite,*,libName,currentVersion,targetVersion,runtimePaths):
+    # 分析API签名变化，获取候选修复操作
+    repairLst=analyzeMatchCompatibility(currentMatch,targetMatch,formatAPI=currentMatch['format'],libName=libName,currentVersion=currentVersion,targetVersion=targetVersion)
+
+    # 缺少原始调用信息或无法确定唯一修复候选时，沿用原有可变参数保留规则
+    if sourceCallsite is None or not repairLst or len(repairLst)!=1:
+        return repairLst,(set(),set())
+
+    # 分析目标版本对原始调用中可变实参的实际处理情况
+    skipPreservationFor=assessVariadicArguments(currentMatch,targetMatch,repairLst,sourceCallsite,libName=libName,runtimePaths=runtimePaths)
+
+    return repairLst,skipPreservationFor
 
 
 
