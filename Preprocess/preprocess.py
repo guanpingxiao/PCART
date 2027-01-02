@@ -400,30 +400,25 @@ def countSpace(s):
 ## Determine the instrumentation line for import statements
 ## 确定import语句插桩行
 #  
-#  Default line is 0. Avoid instrumenting import statements before __future__ statements or between comments
-#  默认行为0，避免在__future__前或注释块中插入import语句
+#  Insert imports after the module docstring and any __future__ imports.
+#  在模块文档字符串和 __future__ 导入语句之后插入 import 语句。
 #
-#  @param codeLst Code list read by f.readlines()
+#  @param root The AST root of the source code
 #  @return index The appropriate index for import statement instrumentation
-def getImportLine(codeLst):
-    #首先判断from import语句中是否含有特殊的__future__
-    index=-1
-    for i in range(len(codeLst)):
-        if 'import' in codeLst[i] and '__future__' in codeLst[i]:
-            index=i
+def getImportLine(root):
+    index=0
+    for i,node in enumerate(root.body):
+        # 跳过模块文档字符串，保留模块的 __doc__。
+        if i==0 and ast.get_docstring(root,clean=False) is not None:
+            index=node.end_lineno
+        # 跳过连续的 __future__ 导入，普通导入必须放在它们之后。
+        elif (isinstance(node,ast.ImportFrom) and node.level==0
+              and node.module=='__future__'):
+            index=node.end_lineno
+        else:
+            break
 
-    #若没有future,再判断开头是否存在'"""'注释 
-    count=0
-    if index==-1 and '"""' in codeLst[0]:
-        for i in range(0,len(codeLst)):
-            if '"""' in codeLst[i]:
-                index=i
-                count+=1
-            if count==2:
-                break
-
-    index+=1
-    
+    # end_lineno 从 1 开始，正好是行列表中下一行的插入索引。
     return index
 
 
@@ -483,13 +478,13 @@ def addDictSingle(callAPI,filePath,callKey):
         codeLst=fr.readlines()
     source=''.join(codeLst)
     
-    lineno=getImportLine(codeLst)
+    root=getAst(filePath)
+    lineno=getImportLine(root)
     importDict='from recordValue import paraValueDict\nfrom recordValue import callsiteInfoDict\n'
     codeLst.insert(lineno,importDict)
     
     paraStr=getLastAPIParameter(callAPI) #获取最后一个API的参数
     parameterLst=getParameter(paraStr,space=0) #项目参数不去空格
-    root=getAst(filePath)
     targetLst=findAssignCall(root)
 
     #找出树中所有withitem call节点 -- 2025/5/19
@@ -637,7 +632,7 @@ def addDictAll(projPath,projName,filePath,copyRoot,runFileLst,libName,runPath,ru
     fileRelativePath=os.path.relpath(filePath,os.path.join(copyRoot,projName))
     fileAbsolutePath=os.path.join(projPath,fileRelativePath)
     
-    lineno=getImportLine(codeLst)
+    lineno=getImportLine(root)
     importDict='from recordValue import paraValueDict\nfrom recordValue import apiCoveredSet\nfrom recordValue import callsiteInfoDict\n'
     codeLst.insert(lineno,importDict)
     if pcresolveLookup is None:
@@ -840,7 +835,16 @@ def addDictAll(projPath,projName,filePath,copyRoot,runFileLst,libName,runPath,ru
 def handleRunFile(file,runPath,runCommand):
     with open(file,'r',encoding='UTF-8') as fr:
         codeLst=fr.readlines()
-    lineno=getImportLine(codeLst)
+
+    # 工具环境可能不支持入口文件使用的语法，解析失败时跳过该文件的插桩。
+    try:
+        root=ast.parse(''.join(codeLst),filename='<unknown>',mode='exec')
+    except Exception as e:
+        print(f"handleRunFile --> ast.parse failed, {file}: {e}")
+        return
+
+    # 在备用项目的入口文件中导入单个 API 重插桩所需的参数字典。
+    lineno=getImportLine(root)
     codeLst.insert(lineno,f"from recordValue import paraValueDict\n")
 
     if codeLst[0]=='pass\n':
