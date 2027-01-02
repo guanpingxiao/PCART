@@ -15,6 +15,7 @@
 
 import re
 import ast
+import os
 import shutil
 from Path.getPath import *
 from Extract.getCall import getCallFunction, modifyWithName
@@ -154,7 +155,9 @@ def getDictVar(root,ansLst):
 #
 #  @param filePath The source file path
 #  @param libName The name of the lib
-def convertLocalVar(filePath,libName):
+#  @param sourcePath The source file path
+#  @param pcresolveLookup Optional pre-built PCResolve lookup table
+def convertLocalVar(filePath,libName,sourcePath=None,pcresolveLookup=None):
     with open(filePath,'r',encoding='UTF-8') as fr:
         codeLst=fr.readlines()
     
@@ -179,7 +182,7 @@ def convertLocalVar(filePath,libName):
 
         #step2:判断列表推导式中是否含有第三方库调用的API
         flag=0
-        _,callDict=getCallFunction(filePath,libName)
+        _,callDict=getCallFunction(sourcePath or filePath,libName,pcresolveLookup=pcresolveLookup)
         callLst=[record['call_text'] for record in callDict.values()]
         flag=0
         for node in ast.walk(root):
@@ -959,14 +962,11 @@ def saveConstantAssign(astNode, constantVar, nonConstantVar, decoratorLst):
 ## 保存项目的结构信息
 #
 #  @param projPath The project path
-#  @param libName The lib name
-def saveStructure(projPath,libName):
+def saveStructure(projPath):
     pathObj=Path('DF')
     pathObj.getPath(projPath)
     filePath=[it for it in pathObj.path if it.endswith('py')]
     for file in filePath:
-        _,callDict=getCallFunction(file,libName)
-        callLst=[record['call_text'] for record in callDict.values()]
         # with open(file,'r') as fr:
         with open(file, 'r', encoding='UTF-8') as fr:
             code=fr.read()
@@ -1036,14 +1036,13 @@ def ignore_sym_links(directory, files):
 ## 获取所有第三方库相关的import语句
 #
 #  @param projPath The project path 
-#  @param libName The project name
+#  @param importNames Top-level import names provided by the distribution
 #  @return ansLst List of all lib-related import statements
-def getLibImportLst(projPath,libName):
+def getLibImportLst(projPath,importNames):
     lst=[]
     pathObj=Path('DF')
     pathObj.getPath(projPath)
     filePath=[file for file in pathObj.path if file.endswith('.py')]
-    pattern=rf"(from {libName}|import {libName})" #确保库的前面不会出现其它字符
     for file in filePath:#下面的所有操作都是对项目副本进行的
         # with open(file,'r') as fr:
         with open(file, 'r', encoding='UTF-8') as fr:
@@ -1051,10 +1050,14 @@ def getLibImportLst(projPath,libName):
         try:
             root=ast.parse(code,filename='<unknown>',mode='exec')
             for node in ast.walk(root):
-                if isinstance(node,ast.Import) or isinstance(node,ast.ImportFrom):
-                    s=ast.unparse(node)
-                    if bool(re.search(pattern,s)):
-                        lst.append(s)
+                if isinstance(node,ast.Import):
+                    # 多库联合导入时只收集目标入口，保留各自的别名。
+                    for alias in node.names:
+                        if alias.name.partition('.')[0] in importNames:
+                            lst.append(ast.unparse(ast.Import(names=[alias])))
+                elif (isinstance(node,ast.ImportFrom) and node.level==0
+                      and node.module.partition('.')[0] in importNames):
+                    lst.append(ast.unparse(node))
         except Exception as e:
             print(f"getLibImportLst: ast parse failed, {file}, {e}")
 
@@ -1147,8 +1150,9 @@ def restoreProjectCopy(projName,copyRoot,tempDir):
 #  @param libName The lib name 
 #  @param workspace RunWorkspace object for this execution
 #  @param pcresolveLookup Optional pre-built PCResolve lookup table shared with analysis
+#  @param importNames Top-level import names provided by the distribution
 #  @return None
-def codeProcess(projPath,runCommand,runPath,libName,workspace,pcresolveLookup=None):
+def codeProcess(projPath,runCommand,runPath,libName,workspace,pcresolveLookup=None,importNames=None):
     runtimePaths=getRuntimePaths(workspace)
     copyRoot=runtimePaths['copy_root']
     dynamicRoot=runtimePaths['dynamic_root']
@@ -1180,7 +1184,9 @@ def codeProcess(projPath,runCommand,runPath,libName,workspace,pcresolveLookup=No
 
 
     #找出项目中所有和第三方库相关的import语句
-    libImportLst=getLibImportLst(projPath,libName)
+    if importNames is None:
+        importNames={libName}
+    libImportLst=getLibImportLst(projPath,importNames)
     libImportLst.append(importStatement) 
 
     #清除Copy和Dynamic中遗留的项目信息，然后把新项目的信息拷贝进去
@@ -1195,7 +1201,7 @@ def codeProcess(projPath,runCommand,runPath,libName,workspace,pcresolveLookup=No
     shutil.copytree(projPath,os.path.join(dynamicRoot,projName),ignore=ignore_sym_links)
     
     #去掉项目代码中的冗余信息，仅保存项目代码的结构信息（import,functionDef, classDef）
-    saveStructure(os.path.join(dynamicRoot,projName),libName)
+    saveStructure(os.path.join(dynamicRoot,projName))
     
     dynamicScriptDir=os.path.join(dynamicRoot,projName,prefix)
     shutil.copy2(scriptPath('addValueForAPI.py'),dynamicScriptDir)
@@ -1230,7 +1236,8 @@ def codeProcess(projPath,runCommand,runPath,libName,workspace,pcresolveLookup=No
 
     #处理局部变量
     for file in filePath:
-        convertLocalVar(file,libName) 
+        sourcePath=os.path.join(projPath,os.path.relpath(file,copyProjPath))
+        convertLocalVar(file,libName,sourcePath,pcresolveLookup)
 
 
     shutil.copytree(os.path.join(copyRoot,projName),os.path.join(copyRoot,f'bak_{projName}'))

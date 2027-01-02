@@ -4,11 +4,11 @@
 #
 #  Converts PCResolve's cross-file ProjectAnalysis output into PCART's
 #  CallsiteRecord dictionaries, matching the return format of
-#  Extract/getCall.getCallFunction(). Supports libName filtering,
+#  Extract/getCall.getCallFunction(). Supports import name filtering,
 #  two-layer caching (raw analysis + per-lib lookup), and graceful
 #  degradation when PCResolve is not installed.
 #  将PCResolve的跨文件ProjectAnalysis结果转换为PCART的CallsiteRecord字典，
-#  匹配Extract/getCall.getCallFunction()的返回格式。支持libName过滤、
+#  匹配Extract/getCall.getCallFunction()的返回格式。支持顶层导入名称过滤、
 #  双层缓存（原始分析+按库查找），以及PCResolve未安装时的静默降级。
 
 try:
@@ -20,26 +20,26 @@ _analysisCache = {}
 _lookupCache = {}
 
 
-
-
 ## Build a CallsiteRecord lookup table from PCResolve analysis
 ## 从PCResolve分析结果构建CallsiteRecord查找表
 #
-#  Runs pcresolve.analyze_project() once per (projPath, libName) pair,
+#  Runs pcresolve.analyze_project() once per project,
 #  filters results to calls matching the target library, and converts
 #  each ApiCall into a CallsiteRecord dict sorted by source position.
 #  Results are cached at module level for the lifetime of the process.
-#  对每个(projPath, libName)对运行一次pcresolve.analyze_project()，
+#  每个项目只运行一次pcresolve.analyze_project()，
 #  过滤匹配目标库的调用，将每个ApiCall转换为按源码位置排序的
 #  CallsiteRecord字典。结果在模块级别缓存，进程生命周期内有效。
 #
 #  @param projPath Absolute path to the project root
-#  @param libName Target library name (e.g. "polars", "aiofiles")
+#  @param importNames Top-level import names provided by the distribution
 #  @return Dict of {filePath: {callId: CallsiteRecord_dict}}.
-#          Empty dict when PCResolve is unavailable or no calls match.
-def buildCallsiteLookup(projPath, libName):
+#          Analyzed files remain present even when no calls match.
+def buildCallsiteLookup(projPath, importNames):
     global _analysisCache, _lookupCache
-    cacheKey = (projPath, libName)
+    # 排除 PCResolve 内部分类，不修改预处理共用的集合。
+    importNames = importNames - {'local', 'unknown', 'python'}
+    cacheKey = (projPath, tuple(sorted(importNames)))
     if cacheKey in _lookupCache:
         return _lookupCache[cacheKey]
 
@@ -47,8 +47,7 @@ def buildCallsiteLookup(projPath, libName):
         _lookupCache[cacheKey] = {}
         return _lookupCache[cacheKey]
 
-    # Two-layer cache: raw analysis (projPath) → filtered lookup (projPath, libName)
-    # 双层缓存：原始分析（projPath）→ 过滤查找（projPath, libName）
+    # Only the filtered lookup depends on the import names.
     if projPath in _analysisCache:
         result = _analysisCache[projPath]
     else:
@@ -75,10 +74,26 @@ def buildCallsiteLookup(projPath, libName):
         lookup[fileResult.file_path] = {}
 
     for call in result.all_api_calls:
-        if not _matchesLibname(call, libName):
+        constructor = None
+        decorators = getattr(call, 'decorated_by', None) or ()
+        matched = call.top_library in importNames or not importNames.isdisjoint(decorators)
+
+        # 本地子类未覆盖构造方法时，使用 PCResolve 解析的基类路径。
+        if not matched and call.top_library == 'local':
+            base = getattr(call, 'constructor_base', '') or ''
+            if base.partition('.')[0] in importNames:
+                constructor = base
+                matched = True
+
+        # 仅在来源未确定时检查候选库。
+        if not matched and call.top_library == 'unknown':
+            alternatives = getattr(call, 'alternatives', None) or ()
+            matched = not importNames.isdisjoint(alternatives)
+
+        if not matched:
             continue
 
-        record = _convertApiCall(call, projPath)
+        record = _convertApiCall(call, projPath, constructor)
         key = call.file_path
         if key not in lookup:
             lookup[key] = {}
@@ -125,34 +140,11 @@ def _resetCache():
 #
 #  @param callObj pcresolve.ApiCall object
 #  @param projPath Absolute project root path for rel_path calculation
+#  @param constructor Inherited base path used only for static matching
 #  @return Dict matching CallsiteRecord.toDict() format
-def _convertApiCall(callObj, projPath):
+def _convertApiCall(callObj, projPath, constructor=None):
     from Tool.callsite import makeCallsiteRecord
 
-    resolved = callObj.resolved_func or callObj.func_name or ''
+    resolved = constructor or callObj.resolved_func or callObj.func_name or ''
 
     return makeCallsiteRecord(file_path=callObj.file_path,call_text=callObj.expression,format_api=f"{resolved}({callObj.parameters})" if resolved else callObj.expression,parameters=callObj.parameters,lineno=callObj.lineno,col_offset=callObj.col_offset,end_lineno=callObj.end_lineno or None,end_col_offset=callObj.end_col_offset or None,proj_path=projPath)
-
-
-
-## Check whether an ApiCall belongs to the target library
-## 判断一个ApiCall是否属于目标库
-#
-#  Uses only stable attribution fields:
-#    1. Exact match on top_library (PCResolve's top-level origin)
-#    2. decorated_by match (decorator evidence, e.g. @app.route)
-#  resolved_func / func_name are reserved for format_api display and
-#  must not gate library membership — those fields are interpretive
-#  and can pull non-target calls back in.
-#  仅使用稳定归属字段：
-#    1. top_library精确匹配（PCResolve的顶层来源）
-#    2. decorated_by匹配（装饰器证据）
-#  resolved_func / func_name仅用于format_api展示，不判断库归属——
-#  这些字段是解释性的，可能把非目标库调用重新纳入。
-#
-#  @param callObj pcresolve.ApiCall object
-#  @param libName Target library name (e.g. "polars")
-#  @return True if the call matches the target library
-def _matchesLibname(callObj, libName):
-    deco = getattr(callObj, 'decorated_by', []) or []
-    return callObj.top_library == libName or libName in deco

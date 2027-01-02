@@ -24,7 +24,7 @@ from Extract.pcresolveBridge import buildCallsiteLookup
 from Preprocess.preprocess import codeProcess,restoreProjectCopy
 from Repair.repair import repairTask,validateByRun
 from Repair.patch import makePatchEdit,writeRepairArtifacts
-from Tool.tool import getAst,save2txt,loadConfig,removeParameter,buildRunCommand,resolveConfigFilePath,resolveConfigValuePath
+from Tool.tool import getAst,save2txt,loadConfig,removeParameter,buildRunCommand,resolveConfigFilePath,resolveConfigValuePath,getImportNames
 from Tool.workspace import cleanupRunWorkspace,createRunWorkspace,exportRunReport,getRepoRoot,getRuntimePaths,workspaceCwd
 from Change.changeAnalyze import analyzeChanges,addValueForAPI,updateSharedDict,querySharedDict,updateErrorLst
 
@@ -216,7 +216,8 @@ def backward(projPath,libName,currentVersion,currentEnv,targetVersion,targetEnv,
 
     #用PCResolve进行全项目API调用识别，结果在所有任务间复用
     if pcresolveLookup is None:
-        pcresolveLookup=buildCallsiteLookup(projPath,libName)
+        importNames=getImportNames(currentEnv,libName,currentVersion)
+        pcresolveLookup=buildCallsiteLookup(projPath,importNames)
 
     #这里用进程池同时处理多个任务，但对于torch库可能会报错RuntimeError:CUDA out or memory
     #对数据库的读写需要加锁
@@ -271,11 +272,14 @@ def run(config,cleanWorkspace=False,writePatch=False):
     print(f"Run workspace: {workspace.workspace_root}")
     print("Code preprocessing...")
 
-    pcresolveLookup=buildCallsiteLookup(projPath,libName)
+    # 调用抽取和预处理共用当前发行包的导入名称。
+    importNames=getImportNames(currentEnv,libName,currentVersion)
+    pcresolveLookup=buildCallsiteLookup(projPath,importNames)
 
     with workspaceCwd(workspace.workspace_root):
         #首先对代码进行预处理
-        codeProcess(projPath,runCommand,runPath,libName,workspace=workspace,pcresolveLookup=pcresolveLookup)
+        codeProcess(projPath,runCommand,runPath,libName,workspace=workspace,
+                    pcresolveLookup=pcresolveLookup,importNames=importNames)
         print("Code preprocess complete")
 
         #执行主逻辑

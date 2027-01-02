@@ -15,6 +15,7 @@
 import re
 import os
 import ast
+import csv
 import json
 import platform
 import shlex
@@ -481,6 +482,61 @@ def resolveLibSourceCodePath(envPath,libName):
             return tensorflowCore
 
     return os.path.join(sitePackages, libName)
+
+
+## Get top-level import names provided by the current distribution
+## 获取当前版本发行包提供的顶层导入名称
+#
+#  @param currentEnv Virtual environment of the current version
+#  @param libName The configured public library name
+#  @param currentVersion Current library version
+#  @return Set of top-level import names, defaulting to the configured name
+def getImportNames(currentEnv,libName,currentVersion):
+    if not currentEnv or not currentVersion:
+        return {libName}
+
+    try:
+        sitePackages=os.path.dirname(resolveLibSourceCodePath(currentEnv,libName))
+        entries=os.listdir(sitePackages)
+    except OSError:
+        return {libName}
+
+    # 版本只用于筛选候选发行包，仍需核对配置的导入名。
+    suffix=f'-{currentVersion}.dist-info'
+    matches=[]
+    for entry in entries:
+        if not entry.endswith(suffix):
+            continue
+
+        dist=os.path.join(sitePackages,entry)
+        names=set()
+        try:
+            with open(os.path.join(dist,'top_level.txt'),encoding='utf-8-sig') as fr:
+                for line in fr:
+                    name=line.strip()
+                    if name.isidentifier():
+                        names.add(name)
+        except (OSError,UnicodeError):
+            pass
+
+        # 从安装清单补充未在 top_level.txt 中声明的包和独立模块。
+        try:
+            with open(os.path.join(dist,'RECORD'),encoding='utf-8',newline='') as fr:
+                for row in csv.reader(fr):
+                    if not row or not row[0].endswith(('.py','.pyd','.so')):
+                        continue
+                    root,sep,_=row[0].partition('/')
+                    # 独立扩展模块的文件名可能包含 ABI 标签。
+                    name=root if sep else root.partition('.')[0]
+                    if name.isidentifier():
+                        names.add(name)
+        except (OSError,UnicodeError,csv.Error):
+            pass
+
+        if libName in names:
+            matches.append(names)
+
+    return matches[0] if len(matches)==1 else {libName}
 
 
 ## Resolve Python executable from a virtual environment root
